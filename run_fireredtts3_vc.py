@@ -115,14 +115,16 @@ def merge_short_segment(vad_result, min_segment=6000, max_segment=10100):
         merged[-2][1] = merged[-1][1]
         merged.pop()
 
+    def _split_recursive(start, end):
+        """超过 max_segment 的段反复对半切，直到每段 <= max_segment。"""
+        if end - start <= max_segment:
+            return [[start, end]]
+        mid = start + (end - start) // 2
+        return _split_recursive(start, mid) + _split_recursive(mid, end)
+
     output = []
     for start, end in merged:
-        if end - start > max_segment:  # 12s -> 2 段 6s
-            mid = start + (end - start) // 2
-            output.append([start, mid])
-            output.append([mid, end])
-        else:
-            output.append([start, end])
+        output.extend(_split_recursive(start, end))
     return output
 
 
@@ -295,6 +297,7 @@ def process_reference_audio(ref_path, lang, vad_pipeline=None):
 
     优先 funasr fsmn-vad；失败/未装则回退纯 torch 能量 VAD。
     """
+    global VAD_BACKEND
     wave, sr = _load_mono(ref_path, SAMPLE_RATE)
     segs = None
     if VAD_BACKEND == "funasr":
@@ -555,42 +558,16 @@ def main():
     # 主进程先初始化/验证 VAD（提前下载模型，避免 worker 并发抢）
     ensure_vad_backend(args.vad)
 
-    if args.sanity or len(tasks) <= 8:
-        # 单进程顺序执行（用第一块空闲物理卡，默认 GPU 2）
-        phys = PHYSICAL_GPUS[0]
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(phys)
-        ensure_vad_backend(args.vad)
-        cloner = VoiceCloner(phys)
-        for lang, ref_id, ref_path, t_idx, text in tasks:
-            out_wav = make_out_path(lang, ref_id, t_idx, text)
-            try:
-                audio, sr, m = cloner.clone(lang, ref_path, text)
-                save_wav(out_wav, audio, sr)
-                logger.info(
-                    f"{ref_id}__text{t_idx:02d} OK "
-                    f"n_sent={m['n_sent']} first_chunk={m['first_chunk_s']:.2f}s "
-                    f"gen={m['total_gen_s']:.2f}s audio={m['audio_s']:.2f}s "
-                    f"rtf={m['rtf']:.2f} ref={m['ref_s']:.2f}s -> {out_wav}")
-                logger.info(
-                    f"  sentences: "
-                    + ", ".join(f"[s{i+1} gen={d['gen_secs']:.2f}s "
-                                f"aud={d['audio_secs']:.2f}s rtf={d['rtf']:.2f}]"
-                                for i, d in enumerate(m["sent"])))
-                with open(metrics_path, "a") as f:
-                    f.write(f"{lang}\t{ref_id}\t{t_idx}\t{text_preview(text)}\t"
-                            f"{m['first_chunk_s']:.3f}\t{m['total_gen_s']:.3f}\t"
-                            f"{m['audio_s']:.3f}\t{m['rtf']:.3f}\t{m['n_sent']}\n")
-            except Exception as e:
-                logger.error(f"{ref_id}__text{t_idx:02d} FAILED: {e}")
-                with open(os.path.join(log_dir, "fail.log"), "a") as f:
-                    f.write(f"{ref_id}\t{t_idx}\t{text}\t{e}\n")
-        return
-
-    # 多 GPU 并行（仅使用 PHYSICAL_GPUS，跳过被占用的 0/1）
-    num_gpus = min(args.num_gpus, len(PHYSICAL_GPUS))
+    # 统一走 spawn worker。
+    # CUDA_VISIBLE_DEVICES 必须在【主进程 spawn 之前】设置：子进程在 import torch
+    # 时继承该 env，从而正确绑定物理卡；在 worker() 里才设置会因父进程已 import
+    # torch 而失效（导致误用 GPU 0）。
+    num_gpus = 1 if (args.sanity or len(tasks) <= 8) else min(args.num_gpus, len(PHYSICAL_GPUS))
     ctx = multiprocessing.get_context("spawn")
     procs = []
     for gpu_id in range(num_gpus):
+        phys = PHYSICAL_GPUS[gpu_id % len(PHYSICAL_GPUS)]
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(phys)   # spawn 前设置，子进程继承
         slice_ = [t for idx, t in enumerate(tasks) if idx % num_gpus == gpu_id]
         p = ctx.Process(target=worker, args=(gpu_id, slice_, log_dir, args.vad))
         p.start()
