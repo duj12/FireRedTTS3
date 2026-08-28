@@ -8,4 +8,3 @@ dotenv
 regex
 wetext
 fasttext
-faster-whisper

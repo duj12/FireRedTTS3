@@ -15,3 +15,9 @@ pretrained_models/
 # Eval
 data
 data/
+
+# 生成的音频/日志
+outputs/
+sanity_outputs/
+logs/
+*.log
