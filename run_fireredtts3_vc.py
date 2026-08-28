@@ -132,8 +132,12 @@ def merge_short_segment(vad_result, min_segment=6000, max_segment=10100):
 # 2) 参考音频处理：VAD 切句 -> 末段窗口 + ASR
 # --------------------------------------------------------------------------- #
 def _load_mono(path, sr=24000):
-    wave, wave_sr = torchaudio.load(path)
-    wave = wave[:1]  # 取声道 0
+    # 用 soundfile 读（避免 torchaudio 2.9 + torchcodec 0.7 在 float32 wav 上 bad_alloc）
+    import soundfile as sf
+    wave_np, wave_sr = sf.read(path)
+    if wave_np.ndim > 1:
+        wave_np = wave_np[:, 0]          # 取声道 0
+    wave = torch.from_numpy(wave_np.astype(np.float32)).unsqueeze(0)
     if wave_sr != sr:
         wave = torchaudio.functional.resample(wave, wave_sr, sr)
     return wave, sr
@@ -371,7 +375,9 @@ def build_tasks():
 # --------------------------------------------------------------------------- #
 def save_wav(out_path, audio, sr):
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    torchaudio.save(out_path, audio.cpu(), sr)
+    import soundfile as sf
+    audio_np = audio.squeeze(0).detach().cpu().numpy()
+    sf.write(out_path, audio_np, sr)
 
 
 def text_preview(text, n=10):
