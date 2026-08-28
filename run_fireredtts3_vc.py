@@ -25,7 +25,8 @@ FireRedTTS3 语音克隆批量推理脚本
       （= 进入 generate 到第一句音频完整产出的时间，模型非流式）。
   - 多 GPU: multiprocessing 起 num_gpus 个进程，各绑一张 GPU，
       按全局任务序号 round-robin 分配。
-  - 文件名含文本前 10 字，便于浏览：{ref_id}__textNN__{前10字}.wav
+  - 文件名含文本前缀，便于浏览（中文前10字/英文前20char）：
+      {ref_id}__textNN__{前缀}.wav
 """
 import os
 import sys
@@ -380,8 +381,10 @@ def save_wav(out_path, audio, sr):
     sf.write(out_path, audio_np, sr)
 
 
-def text_preview(text, n=10):
-    """文本前 n 个字符用于文件名：去掉 :：'"”/\\ 等难用符号，空白转下划线。"""
+def text_preview(text, lang="cn"):
+    """按语言取文本前缀用于文件名：中文前 10 字，英文前 20 char。
+    去掉 :：'"”/\\ 等难用符号，空白转下划线。"""
+    n = 10 if lang == "cn" else 20
     s = re.sub(r"[:：'\"?“”/\\]", "", (text or "")[:n])
     s = re.sub(r"\s+", "_", s.strip())
     return s or "x"
@@ -390,7 +393,7 @@ def text_preview(text, n=10):
 def make_out_path(lang, ref_id, text_idx, text):
     sub = "cn_vc" if lang == "cn" else "en_vc"
     d = os.path.join(OUTPUT_ROOT, sub, ref_id)
-    f = f"{ref_id}__text{text_idx:02d}__{text_preview(text)}.wav"
+    f = f"{ref_id}__text{text_idx:02d}__{text_preview(text, lang)}.wav"
     return os.path.join(d, f)
 
 
@@ -507,7 +510,7 @@ def worker(gpu_id, task_slice, log_dir, vad_pref="funasr"):
                             f"aud={d['audio_secs']:.2f}s rtf={d['rtf']:.2f}]"
                             for i, d in enumerate(m["sent"])))
             with open(os.path.join(OUTPUT_ROOT, "metrics.tsv"), "a") as f:
-                f.write(f"{lang}\t{ref_id}\t{t_idx}\t{text_preview(text)}\t"
+                f.write(f"{lang}\t{ref_id}\t{t_idx}\t{text_preview(text, lang)}\t"
                         f"{m['first_chunk_s']:.3f}\t{m['total_gen_s']:.3f}\t"
                         f"{m['audio_s']:.3f}\t{m['rtf']:.3f}\t{m['n_sent']}\n")
         except Exception as e:
